@@ -32,6 +32,9 @@ public static class Rewriter
     static readonly GlobalState BothGlobals = Globals(Legacy.All.Select(Schema.LegacyTable)
         .Concat(Legacy.All.Select(t => Schema.NewTable(Schema.NewTableOf[t]))));
 
+    /// <summary>The query analyzed against the legacy schema (for the prover's predicate-driven seeding).</summary>
+    internal static KustoCode AnalyzeLegacy(string text) => KustoCode.ParseAndAnalyze(text, LegacyGlobals);
+
     static GlobalState Globals(IEnumerable<TableSymbol> tables) =>
         GlobalState.Default.WithDatabase(new DatabaseSymbol("logs", tables.ToArray()));
 

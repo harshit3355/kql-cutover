@@ -17,6 +17,27 @@ const string Usage = """
 if (args.Length >= 3 && args[0] == "scan-manifest")
     return CorpusScan.Run(args[1], args[2], args.Length > 3 ? args[3] : null);
 
+if (args.Length >= 2 && args[0] == "prove")
+{
+    var all = Scanner.Expand(args.Skip(1)).Select(p => (p, File.ReadAllText(p))).ToList();
+    var scan = Scanner.Scan(all);
+    var kusto = KustoClient.FromEnvironment();
+    Prover.CreateTables(kusto);
+    var outcomes = new List<string>();
+    foreach (var f in scan.Findings)
+    {
+        var r = Rewriter.Rewrite(f, scan.Aliases);
+        Console.WriteLine($"{f.Path}:{f.Line}:{f.Column}  [{f.Format}] {f.Context}");
+        if (!r.Rewritten) { Console.WriteLine($"    refused: {r.Refusal}"); outcomes.Add("refused"); continue; }
+        if (r.Edits.Count == 0) { Console.WriteLine("    no change needed"); outcomes.Add("no change needed"); continue; }
+        var p = Prover.Prove(r, kusto);
+        Console.WriteLine($"    {p.Outcome}: {p.Detail}");
+        outcomes.Add(p.Outcome);
+    }
+    Console.WriteLine(string.Join(", ", outcomes.GroupBy(o => o).Select(g => $"{g.Count()} {g.Key}")));
+    return outcomes.Any(o => o is Proof.NotEquivalent or Proof.RewriteFails) ? 3 : 0;
+}
+
 if (args.Length >= 2 && args[0] == "rewrite")
 {
     bool write = args.Contains("--write");
