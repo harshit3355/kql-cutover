@@ -68,16 +68,31 @@ public static partial class Placeholders
     /// (`TimeGenerated {TimeRange}`), its :start/:end to datetimes and :grain to a timespan;
     /// anything else becomes a sentinel identifier __p0__, __p1__, ... in order.
     /// </summary>
-    public static string ForParsing(string q, IReadOnlyList<Placeholder> ps)
+    public static string ForParsing(string q, IReadOnlyList<Placeholder> ps) => ForParsingMapped(q, ps).Text;
+
+    /// <summary>ForParsing, plus a function from a position in the parse text back to the original.</summary>
+    public static (string Text, Func<int, int> ToOriginal) ForParsingMapped(string q, IReadOnlyList<Placeholder> ps)
     {
         var sb = new StringBuilder(q.Length);
-        int pos = 0, n = 0;
+        var shifts = new List<(int ParseEnd, int Delta)>(); // after ParseEnd, original = parse - Delta
+        int pos = 0, n = 0, delta = 0;
         foreach (var p in ps)
         {
-            sb.Append(q, pos, p.Start - pos).Append(StandIn(p, ref n));
+            sb.Append(q, pos, p.Start - pos);
+            var standIn = StandIn(p, ref n);
+            sb.Append(standIn);
+            delta += standIn.Length - p.Length;
+            shifts.Add((sb.Length, delta));
             pos = p.Start + p.Length;
         }
-        return sb.Append(q, pos, q.Length - pos).ToString();
+        sb.Append(q, pos, q.Length - pos);
+        return (sb.ToString(), at =>
+        {
+            int d = 0;
+            foreach (var (end, total) in shifts)
+                if (end <= at) d = total;
+            return at - d;
+        });
     }
 
     static string StandIn(Placeholder p, ref int n)

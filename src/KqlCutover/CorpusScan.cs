@@ -18,6 +18,7 @@ internal static class CorpusScan
             .Select(e => (Repo: e.GetProperty("repo").GetString()!, Path: e.GetProperty("path").GetString()!, Blob: e.GetProperty("blob").GetString()!))
             .ToList();
         var findings = new List<Finding>();
+        var rewrites = new List<RewriteResult>();
         int files = 0, missing = 0, aliases = 0;
         foreach (var repo in entries.GroupBy(e => e.Repo))
         {
@@ -31,8 +32,23 @@ internal static class CorpusScan
             files += texts.Count;
             var r = Scanner.Scan(texts);
             findings.AddRange(r.Findings);
+            rewrites.AddRange(r.Findings.Select(f => Rewriter.Rewrite(f, r.Aliases)));
             aliases += r.Aliases.Count;
         }
+
+        Console.WriteLine("rewrite outcomes by format (rewritten / refused):");
+        foreach (var g in rewrites.GroupBy(x => x.Finding.Format).OrderByDescending(g => g.Count()))
+            Console.WriteLine($"    {g.Key,-6} {g.Count(x => x.Rewritten),6} / {g.Count(x => !x.Rewritten),6}");
+        Console.WriteLine("  top refusal reasons (all formats):");
+        foreach (var g in rewrites.Where(x => !x.Rewritten)
+                     .GroupBy(x =>
+                     {
+                         var k = System.Text.RegularExpressions.Regex.Replace(x.Refusal!, @"\(\.\w+\)|[A-Za-z_]+_[sgdbt]\b|: .*$", "X");
+                         return k[..Math.Min(90, k.Length)];
+                     })
+                     .OrderByDescending(g => g.Count()).Take(14))
+            Console.WriteLine($"    {g.Count(),6}  {g.Key}");
+        Console.WriteLine($"  warnings: {rewrites.Count(x => x.Warnings.Count > 0)}; renamed output columns: {rewrites.Count(x => x.RenamedOutputs.Count > 0)}");
 
         var rows = findings.Select(f => new
         {

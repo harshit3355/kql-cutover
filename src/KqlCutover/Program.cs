@@ -17,6 +17,30 @@ const string Usage = """
 if (args.Length >= 3 && args[0] == "scan-manifest")
     return CorpusScan.Run(args[1], args[2], args.Length > 3 ? args[3] : null);
 
+if (args.Length >= 2 && args[0] == "rewrite")
+{
+    bool write = args.Contains("--write");
+    var paths = args.Skip(1).Where(a => a != "--write").ToList();
+    var all = Scanner.Expand(paths).Select(p => (p, File.ReadAllText(p))).ToList();
+    var scan = Scanner.Scan(all);
+    var results = scan.Findings.Select(f => Rewriter.Rewrite(f, scan.Aliases)).ToList();
+    foreach (var r in results)
+    {
+        var f = r.Finding;
+        Console.WriteLine($"{f.Path}:{f.Line}:{f.Column}  [{f.Format}] {f.Context}");
+        if (!r.Rewritten) { Console.WriteLine($"    refused: {r.Refusal}"); continue; }
+        Console.WriteLine($"    rewritten ({r.Edits.Count} edits)");
+        foreach (var (old, @new) in r.RenamedOutputs) Console.WriteLine($"    output column {old} is now {@new}");
+        foreach (var w in r.Warnings) Console.WriteLine($"    warning: {w}");
+    }
+    if (write)
+        foreach (var file in results.Where(r => r.Rewritten).GroupBy(r => r.Finding.Path))
+            File.WriteAllText(file.Key, Writer.Apply(all.First(a => a.p == file.Key).Item2, file));
+    Console.WriteLine($"{results.Count} queries: {results.Count(r => r.Rewritten)} rewritten, {results.Count(r => !r.Rewritten)} refused" +
+                      (write ? " (files updated)" : " (dry run; --write updates the files)"));
+    return 0;
+}
+
 if (args.Length < 2 || args[0] != "scan")
 {
     Console.Error.WriteLine(Usage);
