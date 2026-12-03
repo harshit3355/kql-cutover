@@ -1,0 +1,6 @@
+corpus/raw/
+.work/
+__pycache__/
+*.pyc
+bin/
+obj/
