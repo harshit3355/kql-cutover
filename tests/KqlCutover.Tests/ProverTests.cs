@@ -22,4 +22,25 @@ public class ProverTests
         Assert.NotEmpty(proofs);
         Assert.All(proofs, p => Assert.True(p.Proof.Outcome == Proof.Proven, $"{p.Finding.Path}:{p.Finding.Line} {p.Proof.Outcome}: {p.Proof.Detail}"));
     }
+
+    [Theory]
+    // JSON fields read out of the log, together with column predicates (once vacuous: no row met both).
+    [InlineData("ContainerAppConsoleLogs_CL | where ContainerAppName_s == 'checkout' | extend j = parse_json(Log_s) " +
+                "| where tostring(j.event) == 'http.request' and toint(j.status) >= 500 | summarize n = count() by bin(TimeGenerated, 5m)")]
+    [InlineData("ContainerAppSystemLogs_CL | where Reason_s has_any ('BackOff', 'Failed') and Log_s !has 'probe' | count")]
+    // now() in the output: both sides run with the same query_now.
+    [InlineData("ContainerAppConsoleLogs_CL | summarize by ContainerAppName_s | extend at = now()")]
+    // The table name in the output changes by design and is mapped before comparing.
+    [InlineData("union withsource=Source ContainerAppConsoleLogs_CL | summarize count() by Source")]
+    public void Proven_not_vacuous(string query)
+    {
+        if (Environment.GetEnvironmentVariable("KUSTO_URL") is null) return; // no emulator: skip
+        var f = new Finding("q.kql", "kql", "test", 1, 1, [new Layer(0, query.Length, Encoding.Raw)], query, null);
+        var r = Rewriter.Rewrite(f);
+        Assert.True(r.Rewritten, r.Refusal);
+        var kusto = KustoClient.FromEnvironment();
+        Prover.CreateTables(kusto);
+        var p = Prover.Prove(r, kusto);
+        Assert.True(p.Outcome == Proof.Proven, $"{p.Outcome}: {p.Detail}");
+    }
 }

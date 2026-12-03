@@ -11,6 +11,22 @@ namespace KqlCutover;
 /// </summary>
 internal static class CorpusScan
 {
+    /// <summary>Every finding in the corpus, scanned repository by repository, with that repository's aliases.</summary>
+    public static List<(Finding Finding, IReadOnlyDictionary<string, Finding> Aliases)> Load(string manifest, string rawDir)
+    {
+        var result = new List<(Finding, IReadOnlyDictionary<string, Finding>)>();
+        var entries = File.ReadLines(manifest).Select(l => JsonDocument.Parse(l).RootElement)
+            .Select(e => (Repo: e.GetProperty("repo").GetString()!, Path: e.GetProperty("path").GetString()!, Blob: e.GetProperty("blob").GetString()!));
+        foreach (var repo in entries.GroupBy(e => e.Repo))
+        {
+            var texts = repo.Select(e => (e, raw: System.IO.Path.Combine(rawDir, e.Blob))).Where(x => File.Exists(x.raw))
+                .Select(x => ($"{x.e.Repo}/{x.e.Path}", File.ReadAllText(x.raw))).ToList();
+            var r = Scanner.Scan(texts);
+            result.AddRange(r.Findings.Select(f => (f, r.Aliases)));
+        }
+        return result;
+    }
+
     public static int Run(string manifest, string rawDir, string? outPath)
     {
         var entries = File.ReadLines(manifest)

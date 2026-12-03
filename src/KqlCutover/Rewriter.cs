@@ -69,9 +69,16 @@ public static class Rewriter
         if (tables.Count == 0) return Refuse(f, "no reference to a legacy table resolves (the name appears only in a string or comment)");
         if (newTables.Count > 0)
             return Refuse(f, "the query already reads both the legacy and the new table (a compatibility query); drop the legacy branch by hand");
+        if (code.Syntax.GetFirstDescendant<GetSchemaOperator>() != null)
+            return Refuse(f, "the query reads the table's schema (getschema), which changes by design; check it by hand");
 
         var edits = new List<Edit>();
         var warnings = new List<string>();
+        // union withsource=T, find withsource=T and search ($table) put the table name in a column.
+        if (code.Syntax.GetFirstDescendant<SyntaxToken>(t => t.Text == "withsource") != null
+            || code.Syntax.GetFirstDescendant<SearchOperator>() != null || code.Syntax.GetFirstDescendant<FindOperator>() != null)
+            warnings.Add("an output column holds the table name (withsource, search or find): its values change from " +
+                         string.Join(", ", tables.Select(t => $"{t} to {Schema.NewTableOf[t]}")));
         foreach (var node in refs)
         {
             string? refusal = node switch
@@ -142,6 +149,12 @@ public static class Rewriter
         bool legacyColumn = nr.ReferencedSymbol is ColumnSymbol c && LegacyNames.Contains(c.Name);
         bool unresolved = nr.ReferencedSymbol == null && LooksLegacy(nr.SimpleName);
         if (!legacyColumn && !unresolved) return null;
+        // A known legacy column that doesn't resolve here is used on a table that lacks it (in a
+        // union isfuzzy=true branch the legacy query then matches nothing): mapping it through
+        // another table's rule would change what the query returns.
+        if (unresolved && LegacyNames.Contains(nr.SimpleName))
+            return $"{nr.SimpleName} is not a column of the table it is used on, so the legacy query never matches it; " +
+                   "a rewrite would change the result";
         var m = MapAny(tables, nr.SimpleName);
         if (m.Refusal != null) return m.Refusal;
         if (m.Warning != null) warnings.Add(m.Warning);

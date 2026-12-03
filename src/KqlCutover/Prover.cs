@@ -103,33 +103,108 @@ public static partial class Prover
     }
 
     /// <summary>
-    /// One record that satisfies every column-versus-literal predicate in the query at once
-    /// (ContainerAppName_s == "checkout" and Log_s contains "Exception"), repeated ten times
-    /// inside one five-minute bin so thresholds over counts can fire too.
+    /// One record that satisfies every positive column-versus-literal predicate in the query at
+    /// once (ContainerAppName_s == "checkout" and Log_s contains "Exception"), repeated ten times
+    /// inside one five-minute bin so thresholds over counts can fire too. When the query reads
+    /// JSON out of the log (parse_json(Log_s).status >= 500), ten more carry a JSON log with every
+    /// field it reads, set to the values its predicates want.
     /// </summary>
     static IEnumerable<Rec> ConjunctiveRecords(string parseText)
     {
         var wanted = new Dictionary<string, List<string>>();
+        var json = new Dictionary<string, object>();
+        var seen = new List<List<string>>();
         Rewriter.AnalyzeLegacy(parseText).Syntax.WalkElements(e =>
         {
-            (Expression? col, Expression? val) = e switch
-            {
-                BinaryExpression b => (b.Left, b.Right),
-                InExpression i when i.Right.Expressions.Count > 0 => (i.Left, i.Right.Expressions[0].Element),
-                _ => (null, null),
-            };
-            if (col is NameReference nr && val is LiteralExpression { LiteralValue: string s } && Field(nr.SimpleName) is { } field)
+            if (JsonPath(e as Expression) is { Count: > 0 } any) seen.Add(any);
+            var (lhs, value) = Predicate(e);
+            if (lhs == null || value == null) return;
+            if (lhs is NameReference nr && value is string s && Field(nr.SimpleName) is { } field)
                 (wanted.TryGetValue(field, out var l) ? l : wanted[field] = []).Add(s);
+            else if (JsonPath(lhs) is { Count: > 0 } path)
+                SetPath(json, path, value, overwrite: true);
         });
-        if (wanted.Count == 0) yield break;
+        // Fields the query only tests for presence (isnotempty(tostring(j.user))) get a value too.
+        foreach (var path in seen) SetPath(json, path, "x", overwrite: false);
+        if (wanted.Count == 0 && json.Count == 0) yield break;
         string Pick(string field, string fallback) => wanted.TryGetValue(field, out var l) ? l[0] : fallback;
-        var log = wanted.TryGetValue("Log", out var logs) ? string.Join(" ", logs.Distinct()) : "error: conjunctive record";
+        var text = wanted.TryGetValue("Log", out var logs) ? string.Join(" ", logs.Distinct()) : null;
+        if (text != null) json.TryAdd("_text", text);
+        var variants = new List<string> { text ?? "error: conjunctive record" };
+        if (json.Count > (text != null ? 1 : 0)) variants.Add(JsonSerializer.Serialize(json));
         var rng = new Random(11);
-        for (int i = 0; i < 10; i++)
-            yield return new(TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(i), Pick("App", "web"), Pick("Env", "env-prod"),
-                Pick("Rev", "web--r1"), Pick("Container", "web"), Pick("Group", "web--r1-0"), Pick("Image", "img"), Guid(rng), Guid(rng),
-                Pick("Job", "web-job"), Pick("Stream", "stdout"), log, Pick("Replica", "web--r1-replica-0"), Pick("Reason", "BackOff"),
-                Pick("Source", "ContainerAppController"), Pick("Component", "dapr"), Pick("ComponentType", "x"), 1 + i % 3, Pick("Severity", "Warning"));
+        for (int v = 0; v < variants.Count; v++)
+            for (int i = 0; i < 10; i++)
+                yield return new(TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(20 * v + i), Pick("App", "web"), Pick("Env", "env-prod"),
+                    Pick("Rev", "web--r1"), Pick("Container", "web"), Pick("Group", "web--r1-0"), Pick("Image", "img"), Guid(rng), Guid(rng),
+                    Pick("Job", "web-job"), Pick("Stream", "stdout"), variants[v], Pick("Replica", "web--r1-replica-0"), Pick("Reason", "BackOff"),
+                    Pick("Source", "ContainerAppController"), Pick("Component", "dapr"), Pick("ComponentType", "x"), 1 + i % 3, Pick("Severity", "Warning"));
+    }
+
+    /// <summary>
+    /// The left side of a positive predicate and a value that satisfies it: == =~ has contains
+    /// startswith endswith (the literal itself), in / has_any (the first literal), between (the
+    /// low end), >= <= > < on numbers. Negated operators (!=, !has, !in) give nothing.
+    /// </summary>
+    static (Expression? Lhs, object? Value) Predicate(SyntaxElement e)
+    {
+        static object? Lit(Expression? x) => x is LiteralExpression l ? l.LiteralValue switch
+        {
+            string s => s, int i => (long)i, long n => n, double d => d, decimal m => (double)m, bool b => b, _ => null,
+        } : null;
+        switch (e)
+        {
+            case BinaryExpression b when !b.Operator.Text.StartsWith('!'):
+                var v = Lit(b.Right);
+                return b.Operator.Text switch
+                {
+                    ">" when v is long n => (b.Left, n + 1),
+                    "<" when v is long n => (b.Left, n - 1),
+                    ">" or "<" => (null, null),
+                    "==" or "=~" or ">=" or "<=" => (b.Left, v),
+                    _ when v is string => (b.Left, v),
+                    _ => (null, null),
+                };
+            case InExpression i when !i.Operator.Text.StartsWith('!') && i.Right.Expressions.Count > 0:
+                return (i.Left, Lit(i.Right.Expressions[0].Element));
+            case HasAnyExpression h when h.Right.Expressions.Count > 0:
+                return (h.Left, Lit(h.Right.Expressions[0].Element));
+            case BetweenExpression bt when !bt.Operator.Text.StartsWith('!'):
+                return (bt.Left, Lit(bt.Right.First));
+        }
+        return (null, null);
+    }
+
+    static readonly HashSet<string> Conversions =
+        ["tostring", "toint", "tolong", "todouble", "toreal", "tobool", "toboolean", "todecimal", "tolower", "toupper", "trim"];
+
+    /// <summary>The JSON path an expression reads (tostring(j.status), parse_json(Log_s).a.b, j["k"]), or null.</summary>
+    static List<string>? JsonPath(Expression? e) => e switch
+    {
+        FunctionCallExpression fc when Conversions.Contains(fc.Name.SimpleName) && fc.ArgumentList.Expressions.Count > 0
+            => JsonPath(fc.ArgumentList.Expressions[^1].Element),
+        ParenthesizedExpression p => JsonPath(p.Expression),
+        PathExpression p when p.Selector is NameReference key && Root(p.Expression) is { } path => [.. path, key.SimpleName],
+        ElementExpression el when el.Selector is BracketedExpression { Expression: LiteralExpression { LiteralValue: string key } }
+                                  && Root(el.Expression) is { } path => [.. path, key],
+        _ => null,
+    };
+
+    static List<string>? Root(Expression e) => e switch
+    {
+        NameReference nr when nr.ReferencedSymbol is not Kusto.Language.Symbols.TableSymbol => [],
+        FunctionCallExpression fc when fc.Name.SimpleName is "parse_json" or "todynamic" => [],
+        _ => JsonPath(e),
+    };
+
+    static void SetPath(Dictionary<string, object> d, List<string> path, object value, bool overwrite)
+    {
+        foreach (var key in path[..^1])
+        {
+            if (!d.TryGetValue(key, out var next) || next is not Dictionary<string, object>) d[key] = next = new Dictionary<string, object>();
+            d = (Dictionary<string, object>)next;
+        }
+        if (overwrite ? d.GetValueOrDefault(path[^1]) is not Dictionary<string, object> : !d.ContainsKey(path[^1])) d[path[^1]] = value;
     }
 
     /// <summary>The record field a legacy (or new) column name stands for.</summary>
@@ -206,6 +281,9 @@ public static partial class Prover
         }
     }
 
+    // Now is the query_now both sides run with: now() and ago() then mean the same instant.
+    static (KustoClient? Client, string? Key, DateTime Now) seeded;
+
     public static Proof Prove(RewriteResult r, KustoClient k)
     {
         var f = r.Finding;
@@ -215,17 +293,27 @@ public static partial class Prover
         var parseText = Placeholders.ForParsing(f.Query, oldPh);
         var legacyTables = Legacy.TablesIn(parseText).ToList();
         var tables = legacyTables.Concat(legacyTables.Select(t => Schema.NewTableOf[t])).ToList();
-        var t0 = DateTime.UtcNow.AddSeconds(-DateTime.UtcNow.Second).AddTicks(-(DateTime.UtcNow.Ticks % TimeSpan.TicksPerSecond));
         // Seed from the text that actually runs: a placeholder inside a string keeps its own text there.
         var seedText = Runnable(f.Query, oldPh, Candidates(oldPh).First());
-        var recs = BaseRecords().Concat(LiteralRecords(seedText)).Concat(ConjunctiveRecords(seedText)).ToList();
-        Seed(k, tables, recs, t0);
+        // The rows depend only on the original query, so several rewrites of one query (the
+        // benchmark's tool and baselines) share one seeding.
+        var seedKey = string.Join(",", tables) + "\n" + seedText;
+        if (!ReferenceEquals(k, seeded.Client) || seedKey != seeded.Key)
+        {
+            seeded = default;
+            var now = DateTime.UtcNow;
+            var t0 = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Utc);
+            var recs = BaseRecords().Concat(LiteralRecords(seedText)).Concat(ConjunctiveRecords(seedText)).ToList();
+            Seed(k, tables, recs, t0);
+            seeded = (k, seedKey, t0.AddSeconds(30));
+        }
 
+        var pin = $"set query_now = datetime({seeded.Now:yyyy-MM-ddTHH:mm:ssZ});\n";
         Proof? last = null;
         foreach (var candidate in Candidates(oldPh))
         {
-            var oldText = Runnable(f.Query, oldPh, candidate);
-            var newText = Runnable(r.NewQuery!, newPh, candidate);
+            var oldText = pin + Runnable(f.Query, oldPh, candidate);
+            var newText = pin + Runnable(r.NewQuery!, newPh, candidate);
             (IReadOnlyList<string> Names, IReadOnlyList<JsonElement[]> Rows) before, after;
             try { before = k.Query(oldText); }
             catch (KustoException e) { last = new(Proof.OriginalFails, e.Message, 0); continue; }
@@ -265,13 +353,19 @@ public static partial class Prover
         var a = before.Rows.Select(r => Canon(pairs.Select(p => r[p.Old]).ToArray())).Order(StringComparer.Ordinal).ToList();
         var b = after.Rows.Select(r => Canon(pairs.Select(p => r[p.New]).ToArray())).Order(StringComparer.Ordinal).ToList();
         if (a.SequenceEqual(b)) return new(Proof.Proven, $"{a.Count} identical rows{dropped}", a.Count);
+        // union withsource / search $table output the table name, which changes by design (the
+        // rewrite warns): compare again with exact legacy table names mapped to their new names.
+        var tablesMapped = before.Rows.Select(r => Canon(pairs.Select(p => r[p.Old]).ToArray(), mapTables: true)).Order(StringComparer.Ordinal).ToList();
+        if (tablesMapped.SequenceEqual(b) && !tablesMapped.SequenceEqual(a))
+            return new(Proof.Proven, $"{a.Count} identical rows once the table name itself is mapped{dropped}", a.Count);
         var onlyOld = a.Except(b).FirstOrDefault();
         var onlyNew = b.Except(a).FirstOrDefault();
         return new(Proof.NotEquivalent, $"{a.Count} rows before, {b.Count} after; only before: {onlyOld}; only after: {onlyNew}", a.Count);
     }
 
-    static string Canon(JsonElement[] row) => string.Join(" | ", row.Select(v => v.ValueKind switch
+    static string Canon(JsonElement[] row, bool mapTables = false) => string.Join(" | ", row.Select(v => v.ValueKind switch
     {
+        JsonValueKind.String when mapTables && Schema.NewTableOf.TryGetValue(v.GetString() ?? "", out var t) => t,
         // Kusto strings have no null: a null guid becomes "" once the column is a string.
         JsonValueKind.Null or JsonValueKind.Undefined => "",
         JsonValueKind.Number => Math.Round(v.GetDouble(), 9).ToString("R", CultureInfo.InvariantCulture),

@@ -25,7 +25,15 @@ public sealed class KustoClient(string url, string database = "NetDefaultDB")
         var doc = Post("/v1/rest/query", csl);
         var table = doc.RootElement.GetProperty("Tables")[0];
         var names = table.GetProperty("Columns").EnumerateArray().Select(c => c.GetProperty("ColumnName").GetString() ?? "").ToList();
-        var rows = table.GetProperty("Rows").EnumerateArray().Select(r => r.EnumerateArray().ToArray()).ToList();
+        var rows = new List<JsonElement[]>();
+        foreach (var r in table.GetProperty("Rows").EnumerateArray())
+        {
+            // A query that fails while running still answers 200: the failure arrives as an
+            // object ({"Exceptions": [...]}) in place of a row.
+            if (r.ValueKind != JsonValueKind.Array)
+                throw new KustoException(r.TryGetProperty("Exceptions", out var ex) ? string.Join("; ", ex.EnumerateArray()) : r.GetRawText());
+            rows.Add(r.EnumerateArray().ToArray());
+        }
         return (names, rows);
     }
 

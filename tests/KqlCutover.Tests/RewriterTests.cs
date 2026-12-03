@@ -50,11 +50,23 @@ public class RewriterTests
     [InlineData("union ContainerAppConsoleLogs, ContainerAppConsoleLogs_CL | count", "compatibility query")]
     [InlineData("print x = 'ContainerAppConsoleLogs_CL'", "no reference to a legacy table")]
     [InlineData("Fires when ContainerAppSystemLogs_CL shows a replica in back-off", "does not parse")]
+    [InlineData("ContainerAppSystemLogs_CL | getschema", "getschema")]
+    // The system table has no ContainerJobName_s: the fuzzy branch never matched, so mapping it to JobName would change the result.
+    [InlineData("union isfuzzy=true (ContainerAppConsoleLogs_CL | where ContainerJobName_s == 'j'), (ContainerAppSystemLogs_CL | where ContainerJobName_s == 'j')",
+                "not a column of the table it is used on")]
     public void Refuses_with_the_reason(string query, string reason)
     {
         var r = Run(query);
         Assert.False(r.Rewritten);
         Assert.Contains(reason, r.Refusal);
+    }
+
+    [Fact]
+    public void Table_name_in_the_output_is_rewritten_with_a_warning()
+    {
+        var r = Run("union withsource=Source ContainerAppConsoleLogs_CL, ContainerAppSystemLogs_CL | summarize count() by Source");
+        Assert.Equal("union withsource=Source ContainerAppConsoleLogs, ContainerAppSystemLogs | summarize count() by Source", r.NewQuery);
+        Assert.Contains(r.Warnings, w => w.Contains("holds the table name"));
     }
 
     [Fact]
