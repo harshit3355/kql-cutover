@@ -1,0 +1,6 @@
+// Replica restarts per app over the last day.
+ContainerAppSystemLogs_CL
+| where TimeGenerated > ago(1d)
+| where Reason_s in ("BackOff", "ContainerTerminated")
+| summarize Restarts = sum(Count_d) by ContainerAppName_s, ReplicaName_s
+| order by Restarts desc

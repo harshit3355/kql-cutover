@@ -1,0 +1,51 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "appName": { "type": "string" },
+    "workspaceId": { "type": "string" }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Insights/workbooks",
+      "apiVersion": "2022-04-01",
+      "name": "[guid('app-overview')]",
+      "location": "[resourceGroup().location]",
+      "kind": "shared",
+      "properties": {
+        "displayName": "App overview",
+        "category": "workbook",
+        "sourceId": "[parameters('workspaceId')]",
+        "serializedData": "{\"version\":\"Notebook/1.0\",\"items\":[{\"type\":3,\"content\":{\"version\":\"KqlItem/1.0\",\"query\":\"ContainerAppConsoleLogs_CL\\n| where TimeGenerated {TimeRange}\\n| summarize Lines = count() by bin(TimeGenerated, {TimeRange:grain}), ContainerAppName_s\",\"queryType\":0,\"resourceType\":\"microsoft.operationalinsights/workspaces\"}}]}"
+      }
+    },
+    {
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-03-15-preview",
+      "name": "app-restarts",
+      "location": "[resourceGroup().location]",
+      "properties": {
+        "scopes": ["[parameters('workspaceId')]"],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT30M",
+        "criteria": {
+          "allOf": [
+            {
+              "query": "[concat('ContainerAppSystemLogs_CL | where ContainerAppName_s == ''', parameters('appName'), ''' | count')]",
+              "timeAggregation": "Count",
+              "operator": "GreaterThan",
+              "threshold": 3
+            },
+            {
+              "query": "ContainerAppSystemLogs_CL | where Reason_s == \"BackOff\" | summarize Restarts = sum(Count_d)",
+              "timeAggregation": "Total",
+              "metricMeasureColumn": "Restarts",
+              "operator": "GreaterThan",
+              "threshold": 3
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+id: 6c1b4d2e-0000-4000-8000-000000000001
+name: Container app crash loop
+severity: Medium
+query: |
+  ContainerAppSystemLogs_CL
+  | where Reason_s == "BackOff"
+  | summarize Restarts = count() by ContainerAppName_s, bin(TimeGenerated, 5m)
+  | where Restarts > 3
+queryFrequency: 5m
+queryPeriod: 1h
+triggerOperator: gt
+triggerThreshold: 0
+description: 'Fires when ContainerAppSystemLogs_CL shows a replica in back-off'
