@@ -26,6 +26,11 @@ public class RewriterTests
                 "ContainerAppConsoleLogs | join kind=inner (ContainerAppSystemLogs | where Reason == 'BackOff') on $left.RevisionName == $right.RevisionName")]
     [InlineData("ContainerAppSystemLogs_CL | where Type_s == 'Warning' | count",
                 "ContainerAppSystemLogs | where Type == 'Warning' | count")]
+    // The query's own Log_s (a fallback row) must be renamed too, or the union stops merging it with Log.
+    [InlineData("union isfuzzy=true (ContainerAppConsoleLogs_CL | project TimeGenerated, Log_s), (print TimeGenerated = datetime(2000-01-01), Log_s = 'none') | summarize arg_max(TimeGenerated, Log_s)",
+                "union isfuzzy=true (ContainerAppConsoleLogs | project TimeGenerated, Log), (print TimeGenerated = datetime(2000-01-01), Log = 'none') | summarize arg_max(TimeGenerated, Log)")]
+    [InlineData("ContainerAppConsoleLogs_CL | extend Log_s = tolower(Log_s) | where Log_s has 'error'",
+                "ContainerAppConsoleLogs | extend Log = tolower(Log) | where Log has 'error'")]
     [InlineData("let app = 'web'; ContainerAppConsoleLogs_CL | where ContainerAppName_s == app and Log_s contains \"ContainerAppConsoleLogs_CL\"",
                 "let app = 'web'; ContainerAppConsoleLogs | where ContainerAppName == app and Log contains \"ContainerAppConsoleLogs_CL\"")]
     public void Rewrites(string legacy, string expected)
@@ -59,6 +64,15 @@ public class RewriterTests
         var r = Run(query);
         Assert.False(r.Rewritten);
         Assert.Contains(reason, r.Refusal);
+    }
+
+    [Fact]
+    public void Unresolved_column_with_the_same_name_in_both_schemas_is_not_refused()
+    {
+        // TimeGenerated no longer exists after the summarize, but its name doesn't change either.
+        var r = Run("ContainerAppConsoleLogs_CL | summarize n = count() by ContainerAppName_s | where TimeGenerated > ago(1h)");
+        Assert.True(r.Rewritten, r.Refusal);
+        Assert.Equal("ContainerAppConsoleLogs | summarize n = count() by ContainerAppName | where TimeGenerated > ago(1h)", r.NewQuery);
     }
 
     [Fact]

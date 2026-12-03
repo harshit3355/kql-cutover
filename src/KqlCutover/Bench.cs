@@ -51,7 +51,8 @@ internal static partial class Bench
             if (!r.Rewritten)
             {
                 outcome = "refused";
-                var key = Regex.Replace(r.Refusal!, @"[A-Za-z_]+_[sgdbt]\b|\(\.\w+\)|: .*$", "X");
+                // Column names become X, the detail after a colon goes, and alias names (third-party identifiers) too.
+                var key = Regex.Replace(r.Refusal!, @"[A-Za-z_]+_[sgdbt]\b|\(\.\w+\)|: .*$|(?<=alias )\w+", m => m.Value.StartsWith(':') ? "" : "X");
                 refusals[key] = refusals.GetValueOrDefault(key) + 1;
             }
             else outcome = r.Edits.Count == 0 ? "no change needed" : Prove(kusto, r, Debug);

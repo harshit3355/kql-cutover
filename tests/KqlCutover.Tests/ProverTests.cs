@@ -30,6 +30,9 @@ public class ProverTests
     [InlineData("ContainerAppSystemLogs_CL | where Reason_s has_any ('BackOff', 'Failed') and Log_s !has 'probe' | count")]
     // now() in the output: both sides run with the same query_now.
     [InlineData("ContainerAppConsoleLogs_CL | summarize by ContainerAppName_s | extend at = now()")]
+    // A fallback row declares its own Log_s; it is renamed with the table's column.
+    [InlineData("union isfuzzy=true (ContainerAppConsoleLogs_CL | where Log_s has 'nothing-matches' | project TimeGenerated, Log_s), " +
+                "(print TimeGenerated = datetime(2000-01-01), Log_s = 'fallback') | summarize arg_max(TimeGenerated, Log_s)")]
     // The table name in the output changes by design and is mapped before comparing.
     [InlineData("union withsource=Source ContainerAppConsoleLogs_CL | summarize count() by Source")]
     public void Proven_not_vacuous(string query)

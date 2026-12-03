@@ -65,6 +65,11 @@ public static class Rewriter
             }
             else if (e is FunctionCallExpression fc && fc.Name.SimpleName == "column_ifexists")
                 refs.Add(fc);
+            // A column the query declares with a legacy name (print Log_s = '', extend Log_s = ...,
+            // a datatable or parameter schema) is renamed with the references that resolve to it,
+            // or a union would stop merging it with the table's column.
+            else if (e is NameDeclaration nd && nd.ReferencedSymbol is ColumnSymbol && LegacyNames.Contains(nd.SimpleName))
+                refs.Add(nd);
         });
         if (tables.Count == 0) return Refuse(f, "no reference to a legacy table resolves (the name appears only in a string or comment)");
         if (newTables.Count > 0)
@@ -85,6 +90,7 @@ public static class Rewriter
             {
                 NameReference nr => Column(nr, tables, edits, warnings),
                 FunctionCallExpression fc => ColumnIfExists(fc, tables, edits, warnings),
+                NameDeclaration nd => Declared(nd, tables, edits),
                 _ => null,
             };
             if (refusal != null) return Refuse(f, refusal);
@@ -152,10 +158,10 @@ public static class Rewriter
         // A known legacy column that doesn't resolve here is used on a table that lacks it (in a
         // union isfuzzy=true branch the legacy query then matches nothing): mapping it through
         // another table's rule would change what the query returns.
-        if (unresolved && LegacyNames.Contains(nr.SimpleName))
+        var m = MapAny(tables, nr.SimpleName);
+        if (unresolved && LegacyNames.Contains(nr.SimpleName) && m.New != nr.SimpleName)
             return $"{nr.SimpleName} is not a column of the table it is used on, so the legacy query never matches it; " +
                    "a rewrite would change the result";
-        var m = MapAny(tables, nr.SimpleName);
         if (m.Refusal != null) return m.Refusal;
         if (m.Warning != null) warnings.Add(m.Warning);
         if (m.New == nr.SimpleName) return null;
@@ -163,6 +169,15 @@ public static class Rewriter
         if (m.Conversion != null && !NameOnly(nr))
             text = NamesOutput(nr) ? $"{m.New} = {m.Conversion}({m.New})" : $"{m.Conversion}({m.New})";
         edits.Add(new(nr.Name.TextStart, nr.Name.Width, text));
+        return null;
+    }
+
+    /// <summary>The query's own column named like a legacy column takes the new name (no conversion: its type is the query's).</summary>
+    static string? Declared(NameDeclaration nd, HashSet<string> tables, List<Edit> edits)
+    {
+        var m = MapAny(tables, nd.SimpleName);
+        if (m.Refusal == null && m.New != null && m.New != nd.SimpleName)
+            edits.Add(new(nd.Name.TextStart, nd.Name.Width, m.New));
         return null;
     }
 
