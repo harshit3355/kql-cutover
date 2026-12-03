@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      # The Kusto emulator, used only as a correctness oracle (results are compared, never timed).
+      # Pulled from Microsoft's registry under its own licence terms (ACCEPT_EULA); never shipped here.
+      kusto:
+        image: mcr.microsoft.com/azuredataexplorer/kustainer-linux@sha256:18dd7204ddadcfc775a3eac5cfe728de359b5374adc2199cb282248ba8be59c6
+        env:
+          ACCEPT_EULA: "Y"
+        ports:
+          - 8080:8080
+        options: --memory 4g
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      KUSTO_URL: http://127.0.0.1:8080
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Build
+        run: dotnet build src/KqlCutover -c Release
+      - name: Wait for the emulator
+        run: |
+          for i in $(seq 1 60); do
+            if curl -sf -X POST -H 'Content-Type: application/json' -d '{"csl":".show version"}' "$KUSTO_URL/v1/rest/mgmt" > /dev/null; then exit 0; fi
+            sleep 5
+          done
+          echo "emulator did not start" >&2; exit 1
+      - name: Test (unit + emulator integration)
+        run: dotnet test tests/KqlCutover.Tests -c Release
+      - name: Smoke-test the CLI on the fixtures
+        run: |
+          set +e
+          dotnet run --project src/KqlCutover -c Release --no-build -- scan testdata; code=$?
+          [ "$code" -eq 2 ] || { echo "scan should exit 2 when it finds legacy queries, got $code" >&2; exit 1; }
+          dotnet run --project src/KqlCutover -c Release --no-build -- prove testdata
