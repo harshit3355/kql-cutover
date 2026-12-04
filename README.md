@@ -44,6 +44,8 @@ kql-cutover does it in three steps:
 
 ## Quick start
 
+The code is public for reading; for permission to use it, open an issue.
+
 Needs the .NET 10 SDK and Docker (x64 with AVX2, which GitHub-hosted runners have).
 
 ```sh
@@ -214,6 +216,7 @@ no third-party query text, and no timings.
 
 ## Licences
 
+- **This repository**: all rights reserved; see [LICENSE](LICENSE).
 - **Kusto emulator** (Kustainer): Microsoft's evaluation terms allow internal use only, bar
   redistribution, and bar disclosing benchmark results of the emulator. So here it's a correctness
   oracle only: CI pulls it from Microsoft's registry with `ACCEPT_EULA=Y`, this repository never ships
