@@ -26,6 +26,8 @@ kql-cutover does it in three steps:
 3. **prove** runs the old query on the legacy table and the new query on the new table, over the
    same synthetic rows on the Kusto emulator, and compares the results row for row.
 
+Write-up on Medium: [163 Broken vs 1: Moving KQL Off Legacy Container Apps Tables](https://medium.com/@harshitnagila555/163-broken-vs-1-moving-kql-off-legacy-container-apps-tables-08ba9b70ccc6)
+
 ## Who hit this
 
 - [microsoft/azure-container-apps#1885](https://github.com/microsoft/azure-container-apps/issues/1885)
